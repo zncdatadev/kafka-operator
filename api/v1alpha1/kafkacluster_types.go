@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	commonsv1alpha1 "github.com/zncdatadev/operator-go/pkg/apis/commons/v1alpha1"
 )
@@ -315,6 +316,8 @@ type BrokersConfigSpec struct {
 	RequestedSecretLifeTime string `json:"requestedSecretLifeTime,omitempty"`
 }
 
-func init() {
-	SchemeBuilder.Register(&KafkaCluster{}, &KafkaClusterList{})
+func addKnownTypes(s *runtime.Scheme) error {
+	s.AddKnownTypes(GroupVersion, &KafkaCluster{}, &KafkaClusterList{})
+	metav1.AddToGroupVersion(s, GroupVersion)
+	return nil
 }

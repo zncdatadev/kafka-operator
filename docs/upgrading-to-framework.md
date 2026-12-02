@@ -124,7 +124,7 @@ KafkaClusters. It fixes the old source at main commit
 `d18d27f4578ad4f2acf25c3e4af36f5661ccf183` (operator-go v0.12.6).
 
 ```bash
-GOTOOLCHAIN=go1.25.8 make framework-upgrade-e2e \
+GOTOOLCHAIN=go1.26.0 make framework-upgrade-e2e \
   CHAINSAW_CLUSTER=kafka-framework-upgrade \
   CHAINSAW_KUBECONFIG=.kubeconfig-upgrade \
   KIND_K8S_VERSION=1.35.0 PRODUCT_VERSION=3.9.0
