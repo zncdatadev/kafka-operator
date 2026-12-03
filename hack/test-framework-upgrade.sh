@@ -63,6 +63,45 @@ assert s.get("status",{}).get("readyReplicas",0) == 1
 assert s.get("status",{}).get("observedGeneration",0) >= s["metadata"]["generation"]
 ' 2>/dev/null
 }
+baseline_rollout_ready() {
+    # A Ready replica can still be on the old revision or already terminating.
+    # Check both StatefulSets and their actual pods from the same poll.
+    k get sts/upgrade-broker-primary sts/upgrade-broker-secondary \
+        pod/upgrade-broker-primary-0 pod/upgrade-broker-secondary-0 -o json |
+        python3 -c '
+import json, sys
+items = {(x["kind"], x["metadata"]["name"]): x for x in json.load(sys.stdin)["items"]}
+rollouts = []
+for group in ("primary", "secondary"):
+    name = "upgrade-broker-" + group
+    sts = items[("StatefulSet", name)]
+    pod = items[("Pod", name + "-0")]
+    status, meta = sts["status"], pod["metadata"]
+    revision = status.get("updateRevision")
+    assert not sts["metadata"].get("deletionTimestamp")
+    assert status.get("observedGeneration", 0) >= sts["metadata"]["generation"]
+    assert sts["spec"]["replicas"] == 1
+    assert all(status.get(key) == 1 for key in ("replicas", "updatedReplicas", "readyReplicas"))
+    assert revision and status.get("currentRevision") == revision
+    assert not meta.get("deletionTimestamp")
+    assert meta["labels"].get("controller-revision-hash") == revision
+    assert any(ref.get("controller") and ref["kind"] == "StatefulSet"
+               and ref["uid"] == sts["metadata"]["uid"] for ref in meta.get("ownerReferences", []))
+    assert any(c["type"] == "Ready" and c["status"] == "True"
+               for c in pod["status"].get("conditions", []))
+    rollouts.append((sts["metadata"]["generation"], revision, meta["uid"]))
+print(json.dumps(rollouts))
+' 2>/dev/null
+}
+legacy_rollouts_stable() {
+    local phase=$1 first second
+    first=$(baseline_rollout_ready) || return
+    sleep 5
+    second=$(baseline_rollout_ready) || return
+    [[ "$first" == "$second" ]] || return 1
+    printf '%s\n' "$second" > "$evidence/$phase-rollout-stable.json" || return
+    printf 'Legacy broker rollouts stable (%s): %s\n' "$phase" "$second"
+}
 render_operator() {
     local source=$1 image=$2 output=$3
     local render
@@ -92,11 +131,39 @@ read_messages() {
         --max-messages "$1" --timeout-ms 30000 > "$scratch/messages"
     diff -u "$evidence/expected-messages.txt" "$scratch/messages"
 }
+record_baseline_memory() {
+    local phase=$1
+    # Never dump the environment: only the heap option and numeric counters.
+    {
+        printf 'Phase: %s\n' "$phase"
+        timeout 10s kubectl -n "$namespace" exec upgrade-broker-primary-0 -c kafka -- sh -c '
+            if printf "%s" "${KAFKA_HEAP_OPTS:-}" | tr "\r\n" "__" | grep -Eq "^(-Xm[sx][0-9]+[kKmMgG])( -Xm[sx][0-9]+[kKmMgG])?$"; then
+                printf "KAFKA_HEAP_OPTS=%s\n" "$KAFKA_HEAP_OPTS"
+            else
+                printf "KAFKA_HEAP_OPTS=<unset or nonstandard>\n"
+            fi
+            for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current \
+                /sys/fs/cgroup/memory.events.local /sys/fs/cgroup/memory.events \
+                /sys/fs/cgroup/memory/memory.limit_in_bytes /sys/fs/cgroup/memory/memory.usage_in_bytes \
+                /sys/fs/cgroup/memory/memory.oom_control /sys/fs/cgroup/memory/memory.failcnt; do
+                [ ! -r "$f" ] || { printf "%s\n" "$f"; cat "$f"; }
+            done
+        ' 2>/dev/null || printf 'Memory samples unavailable for this phase.\n'
+    } | tee "$evidence/baseline-memory-$phase.txt"
+}
 write_message() {
+    local result=0
+    if [[ "$1" == before-upgrade ]]; then
+        record_baseline_memory before || true
+    fi
     printf '%s\n' "$1" | k exec -i upgrade-broker-primary-0 -c kafka -- \
         env KAFKA_LOG4J_OPTS=-Dlog4j.configuration=file:/kubedoop/kafka/config/tools-log4j.properties \
         bin/kafka-console-producer.sh --bootstrap-server "$(bootstrap)" --topic migration-check \
-        --producer-property acks=all --producer-property delivery.timeout.ms=30000 --producer-property request.timeout.ms=10000
+        --producer-property acks=all --producer-property delivery.timeout.ms=30000 --producer-property request.timeout.ms=10000 || result=$?
+    if [[ "$1" == before-upgrade ]]; then
+        record_baseline_memory after || true
+    fi
+    (( result == 0 )) || return "$result"
     printf '%s\n' "$1" >> "$evidence/expected-messages.txt"
 }
 bootstrap() {
@@ -160,6 +227,7 @@ wait_for 'topic created with replicas on both brokers' k exec upgrade-broker-pri
     bin/kafka-topics.sh --bootstrap-server "$(bootstrap)" --create --if-not-exists \
     --topic migration-check --replication-factor 2 --partitions 1
 : > "$evidence/expected-messages.txt"
+wait_for 'baseline broker rollouts settled before first write' legacy_rollouts_stable baseline-before-write
 write_message before-upgrade
 wait_for 'baseline message readable' read_messages 1
 snapshot before
@@ -188,7 +256,9 @@ pathlib.Path(sys.argv[2]).write_text('\n---\n'.join(d for d in documents if '\nk
 PY
 deploy_operator "$scratch/rollback.yaml"
 for group in primary secondary; do wait_for "rollback $group ready" ready "upgrade-broker-$group"; done
+wait_for 'legacy broker rollouts settled before rollback read' legacy_rollouts_stable rollback-before-read
 wait_for 'messages survive rollback' read_messages 2
+wait_for 'legacy broker rollouts settled before rollback write' legacy_rollouts_stable rollback-before-write
 write_message after-rollback
 wait_for 'rollback producer and consumer' read_messages 3
 snapshot rollback
