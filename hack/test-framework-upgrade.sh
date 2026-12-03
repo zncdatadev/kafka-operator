@@ -63,6 +63,43 @@ assert s.get("status",{}).get("readyReplicas",0) == 1
 assert s.get("status",{}).get("observedGeneration",0) >= s["metadata"]["generation"]
 ' 2>/dev/null
 }
+baseline_rollout_ready() {
+    # A Ready replica can still be on the old revision or already terminating.
+    # Check both StatefulSets and their actual pods from the same poll.
+    k get sts/upgrade-broker-primary sts/upgrade-broker-secondary \
+        pod/upgrade-broker-primary-0 pod/upgrade-broker-secondary-0 -o json |
+        python3 -c '
+import json, sys
+items = {(x["kind"], x["metadata"]["name"]): x for x in json.load(sys.stdin)["items"]}
+rollouts = []
+for group in ("primary", "secondary"):
+    name = "upgrade-broker-" + group
+    sts = items[("StatefulSet", name)]
+    pod = items[("Pod", name + "-0")]
+    status, meta = sts["status"], pod["metadata"]
+    revision = status.get("updateRevision")
+    assert not sts["metadata"].get("deletionTimestamp")
+    assert status.get("observedGeneration", 0) >= sts["metadata"]["generation"]
+    assert sts["spec"]["replicas"] == 1
+    assert all(status.get(key) == 1 for key in ("replicas", "updatedReplicas", "readyReplicas"))
+    assert revision and status.get("currentRevision") == revision
+    assert not meta.get("deletionTimestamp")
+    assert meta["labels"].get("controller-revision-hash") == revision
+    assert any(ref.get("controller") and ref["kind"] == "StatefulSet"
+               and ref["uid"] == sts["metadata"]["uid"] for ref in meta.get("ownerReferences", []))
+    assert any(c["type"] == "Ready" and c["status"] == "True"
+               for c in pod["status"].get("conditions", []))
+    rollouts.append((sts["metadata"]["generation"], revision, meta["uid"]))
+print(json.dumps(rollouts))
+' 2>/dev/null
+}
+baseline_rollouts_stable() {
+    local first second
+    first=$(baseline_rollout_ready) || return
+    sleep 5
+    second=$(baseline_rollout_ready) || return
+    [[ "$first" == "$second" ]]
+}
 render_operator() {
     local source=$1 image=$2 output=$3
     local render
@@ -188,6 +225,7 @@ wait_for 'topic created with replicas on both brokers' k exec upgrade-broker-pri
     bin/kafka-topics.sh --bootstrap-server "$(bootstrap)" --create --if-not-exists \
     --topic migration-check --replication-factor 2 --partitions 1
 : > "$evidence/expected-messages.txt"
+wait_for 'baseline broker rollouts settled before first write' baseline_rollouts_stable
 write_message before-upgrade
 wait_for 'baseline message readable' read_messages 1
 snapshot before
