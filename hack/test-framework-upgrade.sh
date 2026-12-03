@@ -92,11 +92,39 @@ read_messages() {
         --max-messages "$1" --timeout-ms 30000 > "$scratch/messages"
     diff -u "$evidence/expected-messages.txt" "$scratch/messages"
 }
+record_baseline_memory() {
+    local phase=$1
+    # Never dump the environment: only the heap option and numeric counters.
+    {
+        printf 'Phase: %s\n' "$phase"
+        timeout 10s kubectl -n "$namespace" exec upgrade-broker-primary-0 -c kafka -- sh -c '
+            if printf "%s" "${KAFKA_HEAP_OPTS:-}" | tr "\r\n" "__" | grep -Eq "^(-Xm[sx][0-9]+[kKmMgG])( -Xm[sx][0-9]+[kKmMgG])?$"; then
+                printf "KAFKA_HEAP_OPTS=%s\n" "$KAFKA_HEAP_OPTS"
+            else
+                printf "KAFKA_HEAP_OPTS=<unset or nonstandard>\n"
+            fi
+            for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current \
+                /sys/fs/cgroup/memory.events.local /sys/fs/cgroup/memory.events \
+                /sys/fs/cgroup/memory/memory.limit_in_bytes /sys/fs/cgroup/memory/memory.usage_in_bytes \
+                /sys/fs/cgroup/memory/memory.oom_control /sys/fs/cgroup/memory/memory.failcnt; do
+                [ ! -r "$f" ] || { printf "%s\n" "$f"; cat "$f"; }
+            done
+        ' 2>/dev/null || printf 'Memory samples unavailable for this phase.\n'
+    } | tee "$evidence/baseline-memory-$phase.txt"
+}
 write_message() {
+    local result=0
+    if [[ "$1" == before-upgrade ]]; then
+        record_baseline_memory before || true
+    fi
     printf '%s\n' "$1" | k exec -i upgrade-broker-primary-0 -c kafka -- \
         env KAFKA_LOG4J_OPTS=-Dlog4j.configuration=file:/kubedoop/kafka/config/tools-log4j.properties \
         bin/kafka-console-producer.sh --bootstrap-server "$(bootstrap)" --topic migration-check \
-        --producer-property acks=all --producer-property delivery.timeout.ms=30000 --producer-property request.timeout.ms=10000
+        --producer-property acks=all --producer-property delivery.timeout.ms=30000 --producer-property request.timeout.ms=10000 || result=$?
+    if [[ "$1" == before-upgrade ]]; then
+        record_baseline_memory after || true
+    fi
+    (( result == 0 )) || return "$result"
     printf '%s\n' "$1" >> "$evidence/expected-messages.txt"
 }
 bootstrap() {
