@@ -93,12 +93,14 @@ for group in ("primary", "secondary"):
 print(json.dumps(rollouts))
 ' 2>/dev/null
 }
-baseline_rollouts_stable() {
-    local first second
+legacy_rollouts_stable() {
+    local phase=$1 first second
     first=$(baseline_rollout_ready) || return
     sleep 5
     second=$(baseline_rollout_ready) || return
-    [[ "$first" == "$second" ]]
+    [[ "$first" == "$second" ]] || return 1
+    printf '%s\n' "$second" > "$evidence/$phase-rollout-stable.json" || return
+    printf 'Legacy broker rollouts stable (%s): %s\n' "$phase" "$second"
 }
 render_operator() {
     local source=$1 image=$2 output=$3
@@ -225,7 +227,7 @@ wait_for 'topic created with replicas on both brokers' k exec upgrade-broker-pri
     bin/kafka-topics.sh --bootstrap-server "$(bootstrap)" --create --if-not-exists \
     --topic migration-check --replication-factor 2 --partitions 1
 : > "$evidence/expected-messages.txt"
-wait_for 'baseline broker rollouts settled before first write' baseline_rollouts_stable
+wait_for 'baseline broker rollouts settled before first write' legacy_rollouts_stable baseline-before-write
 write_message before-upgrade
 wait_for 'baseline message readable' read_messages 1
 snapshot before
@@ -254,7 +256,9 @@ pathlib.Path(sys.argv[2]).write_text('\n---\n'.join(d for d in documents if '\nk
 PY
 deploy_operator "$scratch/rollback.yaml"
 for group in primary secondary; do wait_for "rollback $group ready" ready "upgrade-broker-$group"; done
+wait_for 'legacy broker rollouts settled before rollback read' legacy_rollouts_stable rollback-before-read
 wait_for 'messages survive rollback' read_messages 2
+wait_for 'legacy broker rollouts settled before rollback write' legacy_rollouts_stable rollback-before-write
 write_message after-rollback
 wait_for 'rollback producer and consumer' read_messages 3
 snapshot rollback
