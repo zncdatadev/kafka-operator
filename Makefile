@@ -374,7 +374,9 @@ cleanup-chainsaw-e2e: ## Run the chainsaw cleanup
 # A fixed pre-framework baseline makes the upgrade/rollback contract reproducible.
 UPGRADE_BASELINE_REF ?= d18d27f4578ad4f2acf25c3e4af36f5661ccf183
 UPGRADE_BASELINE_DIR ?= $(CURDIR)/.worktree/upgrade-baseline
-UPGRADE_BASELINE_IMAGE ?= kafka-operator:upgrade-baseline
+# Set UPGRADE_BASELINE_MODE=original to exercise the unmodified historical source.
+UPGRADE_BASELINE_MODE ?= listener-fix
+UPGRADE_BASELINE_IMAGE ?= kafka-operator:upgrade-baseline-$(UPGRADE_BASELINE_MODE)
 UPGRADE_EVIDENCE_DIR ?= $(CURDIR)/upgrade-evidence
 
 .PHONY: framework-upgrade-e2e
@@ -389,7 +391,14 @@ framework-upgrade-e2e: kustomize docker-build ## Verify pre-framework upgrade an
 	fi
 	@test "$$(git -C "$(UPGRADE_BASELINE_DIR)" rev-parse HEAD)" = "$$(git rev-parse "$(UPGRADE_BASELINE_REF)")"
 	@test -z "$$(git -C "$(UPGRADE_BASELINE_DIR)" status --porcelain)"
+ifeq ($(UPGRADE_BASELINE_MODE),listener-fix)
+	cd "$(UPGRADE_BASELINE_DIR)" && bash "$(CURDIR)/hack/upgrade-baseline/with-listener-fix.sh" \
+		$(MAKE) docker-build IMG="$(UPGRADE_BASELINE_IMAGE)" BUILD_COMMIT="$(UPGRADE_BASELINE_REF)+listener-fix"
+else ifeq ($(UPGRADE_BASELINE_MODE),original)
 	$(MAKE) -C "$(UPGRADE_BASELINE_DIR)" docker-build IMG="$(UPGRADE_BASELINE_IMAGE)"
+else
+	$(error UPGRADE_BASELINE_MODE must be listener-fix or original)
+endif
 	KUBECONFIG="$(abspath $(CHAINSAW_KUBECONFIG))" CHAINSAW_CLUSTER="$(CHAINSAW_CLUSTER)" \
 		UPGRADE_BASELINE_DIR="$(UPGRADE_BASELINE_DIR)" UPGRADE_BASELINE_IMAGE="$(UPGRADE_BASELINE_IMAGE)" \
 		UPGRADE_EVIDENCE_DIR="$(UPGRADE_EVIDENCE_DIR)" IMG="$(IMG)" PRODUCT_VERSION="$(PRODUCT_VERSION)" \

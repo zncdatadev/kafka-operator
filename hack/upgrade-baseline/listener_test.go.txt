@@ -1,0 +1,32 @@
+package controller
+
+import "testing"
+
+func TestUpgradeListenerOrder(t *testing.T) {
+	for _, tc := range []struct {
+		group string
+		names []KafkaListenerName
+		want  string
+	}{
+		{"primary", []KafkaListenerName{Client, Internal}, "CLIENT:PLAINTEXT,INTERNAL:SSL"},
+		{"secondary", []KafkaListenerName{Internal, Client}, "CLIENT:PLAINTEXT,INTERNAL:SSL"},
+		{"authenticated", []KafkaListenerName{Bootstrap, Internal, ClientAuth}, "CLIENT_AUTH:SSL,INTERNAL:SSL,BOOTSTRAP:SSL"},
+		{"ties", []KafkaListenerName{ClientAuth, Client, "EXTRA", Internal}, "CLIENT:PLAINTEXT,CLIENT_AUTH:SSL,EXTRA:SSL,INTERNAL:SSL"},
+	} {
+		t.Run(tc.group, func(t *testing.T) {
+			protocols := make(map[KafkaListenerName]KafkaListenerProtocol)
+			for _, name := range tc.names {
+				protocols[name] = Ssl
+				if name == Client {
+					protocols[name] = Plaintext
+				}
+			}
+			config := KafkaListenerConfig{ListenerSecurityProtocolMap: protocols}
+			for range 1000 {
+				if got := config.ListenerSecurityProtocolMapString(); got != tc.want {
+					t.Fatalf("got %q, want %q", got, tc.want)
+				}
+			}
+		})
+	}
+}

@@ -1,0 +1,21 @@
+diff --git a/internal/controller/listener.go b/internal/controller/listener.go
+index 1b75c65..99db618 100644
+--- a/internal/controller/listener.go
++++ b/internal/controller/listener.go
+@@ -3,0 +4 @@ import (
++	"cmp"
+@@ -4,0 +6,2 @@ import (
++	"maps"
++	"slices"
+@@ -103,3 +106,8 @@ func (config *KafkaListenerConfig) ListenerSecurityProtocolMapString() string {
+-	protocolMap := make([]string, 0, len(config.ListenerSecurityProtocolMap))
+-	for name, protocol := range config.ListenerSecurityProtocolMap {
+-		protocolMap = append(protocolMap, fmt.Sprintf("%s:%s", name, protocol))
++	names := slices.Collect(maps.Keys(config.ListenerSecurityProtocolMap))
++	order := map[KafkaListenerName]int{Client: 0, ClientAuth: 0, Internal: 1, Bootstrap: 2}
++	slices.SortFunc(names, func(a, b KafkaListenerName) int {
++		return cmp.Or(cmp.Compare(order[a], order[b]), cmp.Compare(a, b))
++	})
++	protocolMap := make([]string, 0, len(names))
++	for _, name := range names {
++		protocolMap = append(protocolMap, fmt.Sprintf("%s:%s", name, config.ListenerSecurityProtocolMap[name]))
