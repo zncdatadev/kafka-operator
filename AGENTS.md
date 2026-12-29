@@ -37,7 +37,6 @@ Manages ZooKeeper-backed Apache Kafka 3.x deployments on Kubernetes. Handles bro
 ### Testing Requirements
 - Unit tests use Ginkgo/Gomega; `make test` provisions envtest assets.
 - Chainsaw E2E tests in `test/e2e/` require an isolated kind cluster.
-- `make framework-upgrade-e2e` verifies pre-framework upgrade and rollback with retained messages and data PVCs; use a separate empty kind cluster.
 
 ### Common Patterns
 - Controllers in `internal/controller/`

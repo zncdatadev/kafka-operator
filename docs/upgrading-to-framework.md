@@ -19,7 +19,7 @@ Do not combine it with a Kafka version upgrade or a role-group removal.
 | volumeClaimTemplates | `listener-bootstrap` and `data` | `data` only; listener claims use ephemeral CSI volumes |
 | Same-name role-group Service | Headless | ClusterIP; separate `-headless` Service for broker DNS |
 | Workload ServiceAccount | `<cluster>` | `kafkacluster-<cluster>` |
-| PDB | None in the fixed baseline | One role-level `<cluster>-broker` PDB when configured |
+| PDB | None in v0.12.6 | One role-level `<cluster>-broker` PDB when configured |
 | Bootstrap Listener | `<cluster>-broker-<group>-bootstrap` | Name retained, identity labels added |
 | Discovery ConfigMaps | `<cluster>` and `<cluster>-nodeport`, key `KAFKA` | Names and key retained; endpoints filtered by cluster and current groups |
 | Pod construction | Product-owned | Framework security defaults, CSI mounts, native Vector sidecar and logging wiring |
@@ -46,9 +46,8 @@ existing deployment's effective configuration.
 3. Review the exact rendered diff for the cluster, including custom PodOverrides
    and security contexts. Check that retained volume ownership remains accessible
    under the new pod UID/GID and fsGroup.
-4. Test the procedure on a representative copy first. The automated acceptance
-   case below covers two groups, internal TLS, message retention and rollback;
-   it does not cover every custom storage driver, logging setup or override.
+4. Rehearse upgrade and rollback on a representative copy. Verify message
+   retention and PVC identity with your storage driver, logging and overrides.
 
 ## Upgrade procedure
 
@@ -115,39 +114,14 @@ and post-upgrade messages, PVC identity and discovery endpoints before resuming
 traffic. If a Kafka product version or data format changed at the same time, this
 controller-only rollback is not sufficient.
 
-## Executable acceptance and evidence
+## Validation scope
 
-Use the Go version from `go.mod`, Docker, kind, kubectl, Helm and Python 3. The target
-creates a dedicated cluster, builds both operator images, and refuses to reuse an
-existing kind cluster. The script also rejects an unexpected kubeconfig or existing
-KafkaClusters. It fixes the old source at main commit
-`d18d27f4578ad4f2acf25c3e4af36f5661ccf183` (operator-go v0.12.6).
-
-```bash
-GOTOOLCHAIN=go1.26.0 make framework-upgrade-e2e \
-  CHAINSAW_CLUSTER=kafka-framework-upgrade \
-  CHAINSAW_KUBECONFIG=.kubeconfig-upgrade \
-  KIND_K8S_VERSION=1.35.0 PRODUCT_VERSION=3.9.0
-```
-
-The test writes messages on the old operator, upgrades, reads those messages and
-writes another, rolls back, and verifies both old and new messages again. It checks
-data PVC UIDs/PV bindings, claim specifications, bootstrap Listener identity,
-discovery endpoint sets and the expected immutable-field changes. It saves raw
-resources, normalized before/after/rollback diffs and `result.txt` under
-`upgrade-evidence/`; CI uploads the directory even on failure. Review remaining
-normalized differences against the intentional changes above. A failed local run
-keeps its namespace and cluster available for diagnosis.
-
-The normal `broker-lifecycle` Chainsaw case additionally exercises stopped/resumed
+The normal `broker-lifecycle` Chainsaw case exercises stopped/resumed
 clusters, configuration changes while stopped, reconciliation pause, explicit zero
 replicas, two independent clusters and role-group cleanup.
 
-The upgrade fixture uses Kafka 3.9.0, two single-broker groups, internal TLS and a
-single-partition topic with replication factor two on default storage. Its consumer
-reads the partition directly; it does not verify consumer-group offsets, long-term
-certificate renewal, external TLS, Vector or custom storage/overrides across an
-upgrade. Validate those separately when an existing deployment depends on them.
+Validate consumer-group offsets, certificate renewal, external TLS, Vector and
+custom storage or overrides separately if your deployment depends on them.
 
 ## Separate product limitations
 
