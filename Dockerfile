@@ -1,5 +1,5 @@
 # Build the manager binary
-FROM quay.io/zncdatadev/go-devel:1.26.0-kubedoop0.0.0-dev@sha256:cc4ab148ddc1b2362729b1f0d394fb11ed03afbb9c782cafd756553bba877447 AS builder
+FROM quay.io/zncdatadev/go-devel:1.26.0-kubedoop0.0.0-dev AS builder
 ARG TARGETOS
 ARG TARGETARCH
 ARG LDFLAGS
@@ -26,7 +26,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -ldfl
 
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
-FROM alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+FROM alpine:3
 WORKDIR /
 COPY --from=builder /workspace/manager .
 USER 65532:65532
